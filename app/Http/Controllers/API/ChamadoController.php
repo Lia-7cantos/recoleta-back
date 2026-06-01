@@ -3,317 +3,329 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
-use App\Http\Requests\AvaliacaoChamadoRequest;
-use App\Http\Requests\CreateChamadoRequest;
-use App\Models\Avaliacao;
 use App\Models\Chamado;
-use App\Models\User;
+use App\Models\Historico;
+use App\Models\Avaliacao;
 use Illuminate\Http\Request;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class ChamadoController extends Controller
 {
-    public function listDisponiveis(Request $request)
+    public function index(): JsonResponse
     {
-        $user = $request->user();
+        $user = Auth::user();
 
-        if (!$user instanceof User) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Unauthorized',
-                'data' => null,
-            ], 401);
+        if ($user->role === 'gerador') {
+            $chamados = Chamado::with(['gerador', 'catador', 'avaliacao'])
+                ->where('gerador_id', $user->id)
+                ->orderBy('created_at', 'desc')
+                ->get();
+        } elseif ($user->role === 'catador') {
+            $chamados = Chamado::with(['gerador', 'catador', 'avaliacao'])
+                ->where('catador_id', $user->id)
+                ->orderBy('created_at', 'desc')
+                ->get();
+        } else {
+            $chamados = Chamado::with(['gerador', 'catador', 'avaliacao'])
+                ->orderBy('created_at', 'desc')
+                ->get();
         }
 
-        $chamados = Chamado::with(['gerador', 'catador', 'avaliacoes'])
-            ->disponiveis()
-            ->orderByDesc('created_at')
+        return response()->json([
+            'status' => true,
+            'message' => 'Chamados recuperados com sucesso',
+            'data' => $chamados
+        ]);
+    }
+
+    public function disponiveis(): JsonResponse
+    {
+        $chamados = Chamado::with(['gerador', 'catador', 'avaliacao'])
+            ->where('status', 'disponivel')
+            ->orderBy('created_at', 'desc')
             ->get();
 
         return response()->json([
             'status' => true,
             'message' => 'Chamados disponíveis',
-            'data' => $chamados->map(fn(Chamado $chamado) => $this->transformChamado($chamado, $user))->values()
-        ], 200);
+            'data' => $chamados
+        ]);
     }
 
-    public function listMeusChamados(Request $request)
+    public function store(Request $request): JsonResponse
     {
-        $user = $request->user();
+        $request->validate([
+            'titulo' => 'required|string|max:150',
+            'descricao' => 'nullable|string',
+            'material' => 'required|string|max:120',
+            'peso' => 'nullable|numeric|min:0',
+            'endereco' => 'required|string|max:255',
+            'foto' => 'nullable|string|max:255',
+            'data_coleta' => 'nullable|date'
+        ]);
 
-        if (!$user instanceof User) {
+        $user = Auth::user();
+
+        if ($user->role !== 'gerador') {
             return response()->json([
                 'status' => false,
-                'message' => 'Unauthorized',
-                'data' => null,
-            ], 401);
-        }
-
-        $query = Chamado::with(['gerador', 'catador', 'avaliacoes'])
-            ->paraUser($user)
-            ->orderByDesc('created_at');
-
-        return response()->json([
-            'status' => true,
-            'message' => 'Meus chamados',
-            'data' => $query->get()->map(fn(Chamado $chamado) => $this->transformChamado($chamado, $user))->values()
-        ], 200);
-    }
-
-    public function getChamado(Request $request, int|string $id)
-    {
-        $user = $request->user();
-
-        if (!$user instanceof User) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Unauthorized',
-                'data' => null,
-            ], 401);
-        }
-
-        $chamado = Chamado::with(['gerador', 'catador', 'avaliacoes'])->find($id);
-
-        if (!$chamado) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Not Found',
-                'data' => null,
-            ], 404);
-        }
-
-        if (!$user->isAdmin() && $chamado->gerador_id !== $user->id && $chamado->catador_id !== $user->id) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Forbidden',
-                'data' => null,
-            ], 403);
-        }
-
-        return response()->json([
-            'status' => true,
-            'message' => 'Chamado encontrado',
-            'data' => $this->transformChamado($chamado, $user),
-        ], 200);
-    }
-
-    public function createChamado(CreateChamadoRequest $request)
-    {
-        $user = $request->user();
-
-        if (!$user instanceof User) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Unauthorized',
-                'data' => null,
-            ], 401);
-        }
-
-        if (!$user->isGerador()) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Forbidden',
-                'data' => null,
-            ], 403);
-        }
-
-        $chamado = new Chamado();
-
-        if (!$chamado->podeSerCriadoPor($user)) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Forbidden',
-                'data' => null,
+                'message' => 'Apenas geradores podem criar chamados'
             ], 403);
         }
 
         $chamado = Chamado::create([
             'gerador_id' => $user->id,
-            'titulo' => $request->input('titulo'),
-            'descricao' => $request->input('descricao'),
-            'material' => $request->input('material'),
-            'peso' => $request->input('peso'),
-            'endereco' => $request->input('endereco'),
-            'foto' => $request->input('foto'),
-            'status' => Chamado::STATUS_DISPONIVEL,
-            'data_coleta' => $request->input('data_coleta'),
+            'titulo' => $request->titulo,
+            'descricao' => $request->descricao,
+            'material' => $request->material,
+            'peso' => $request->peso,
+            'endereco' => $request->endereco,
+            'foto' => $request->foto,
+            'data_coleta' => $request->data_coleta,
+            'status' => 'disponivel'
         ]);
 
-        $chamado->load(['gerador', 'catador', 'avaliacoes']);
+        Historico::create([
+            'chamado_id' => $chamado->id,
+            'user_id' => $user->id,
+            'tipo_evento' => 'criado',
+            'status_novo' => 'disponivel',
+            'descricao' => 'Chamado criado pelo gerador',
+            'data_evento' => now()
+        ]);
 
         return response()->json([
             'status' => true,
-            'message' => 'Chamado criado',
-            'data' => $this->transformChamado($chamado, $user),
+            'message' => 'Chamado criado com sucesso',
+            'data' => $chamado->load(['gerador', 'catador', 'avaliacao'])
         ], 201);
     }
 
-    public function aceitarChamado(Request $request, int|string $id)
+    public function show(int $id): JsonResponse
     {
-        $user = $request->user();
+        $chamado = Chamado::with(['gerador', 'catador', 'avaliacao'])->findOrFail($id);
 
-        if (!$user instanceof User) {
-            return response()->json(['status' => false, 'message' => 'Unauthorized', 'data' => null], 401);
+        $user = Auth::user();
+        if ($user->role !== 'admin' && $chamado->gerador_id !== $user->id && $chamado->catador_id !== $user->id) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Você não tem permissão para visualizar este chamado'
+            ], 403);
         }
-
-        if (!$user->isCatador()) {
-            return response()->json(['status' => false, 'message' => 'Forbidden', 'data' => null], 403);
-        }
-
-        $chamado = Chamado::find($id);
-
-        if (!$chamado) {
-            return response()->json(['status' => false, 'message' => 'Not Found', 'data' => null], 404);
-        }
-
-        if (!$chamado->podeSerAceito()) {
-            return response()->json(['status' => false, 'message' => 'Chamado indisponível', 'data' => null], 409);
-        }
-
-        $chamado->catador_id = $user->id;
-        $chamado->status = Chamado::STATUS_ACEITO;
-        $chamado->save();
-
-        $chamado->load(['gerador', 'catador', 'avaliacoes']);
 
         return response()->json([
             'status' => true,
-            'message' => 'Chamado aceito',
-            'data' => $this->transformChamado($chamado, $user),
-        ], 200);
+            'message' => 'Chamado recuperado com sucesso',
+            'data' => $chamado
+        ]);
     }
 
-    public function recusarChamado(Request $request, int|string $id)
+    public function update(Request $request, int $id): JsonResponse
     {
-        $user = $request->user();
+        $chamado = Chamado::findOrFail($id);
+        $user = Auth::user();
 
-        if (!$user instanceof User) {
-            return response()->json(['status' => false, 'message' => 'Unauthorized', 'data' => null], 401);
+        if ($user->role !== 'admin' && $chamado->gerador_id !== $user->id) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Você não tem permissão para editar este chamado'
+            ], 403);
         }
 
-        if (!$user->isCatador() && !$user->isAdmin()) {
-            return response()->json(['status' => false, 'message' => 'Forbidden', 'data' => null], 403);
+        if ($chamado->status !== 'disponivel') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Apenas chamados disponíveis podem ser editados'
+            ], 409);
         }
 
-        $chamado = Chamado::find($id);
+        $request->validate([
+            'titulo' => 'sometimes|string|max:150',
+            'descricao' => 'nullable|string',
+            'material' => 'sometimes|string|max:120',
+            'peso' => 'nullable|numeric|min:0',
+            'endereco' => 'sometimes|string|max:255',
+            'foto' => 'nullable|string|max:255',
+            'data_coleta' => 'nullable|date'
+        ]);
 
-        if (!$chamado) {
-            return response()->json(['status' => false, 'message' => 'Not Found', 'data' => null], 404);
-        }
-
-        if ($chamado->status !== Chamado::STATUS_DISPONIVEL) {
-            return response()->json(['status' => false, 'message' => 'Chamado indisponível', 'data' => null], 409);
-        }
-
-        $chamado->catador_id = $user->id;
-        $chamado->status = Chamado::STATUS_RECUSADO;
-        $chamado->save();
-
-        $chamado->load(['gerador', 'catador', 'avaliacoes']);
+        $chamado->update($request->only(['titulo', 'descricao', 'material', 'peso', 'endereco', 'foto', 'data_coleta']));
 
         return response()->json([
             'status' => true,
-            'message' => 'Chamado recusado',
-            'data' => $this->transformChamado($chamado, $user),
-        ], 200);
+            'message' => 'Chamado atualizado com sucesso',
+            'data' => $chamado->load(['gerador', 'catador', 'avaliacao'])
+        ]);
     }
 
-    public function avaliarChamado(AvaliacaoChamadoRequest $request, int|string $id)
+    public function cancelar(int $id): JsonResponse
     {
-        $user = $request->user();
+        $chamado = Chamado::findOrFail($id);
+        $user = Auth::user();
 
-        if (!$user instanceof User) {
-            return response()->json(['status' => false, 'message' => 'Unauthorized', 'data' => null], 401);
+        if ($user->role !== 'admin' && $chamado->gerador_id !== $user->id) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Você não tem permissão para cancelar este chamado'
+            ], 403);
         }
 
-        if (!$user->isGerador()) {
-            return response()->json(['status' => false, 'message' => 'Forbidden', 'data' => null], 403);
+        if ($chamado->status !== 'disponivel') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Este chamado já foi aceito por um catador e não pode ser cancelado'
+            ], 409);
         }
 
-        $chamado = Chamado::find($id);
+        $statusAnterior = $chamado->status;
+        $chamado->status = 'cancelado';
+        $chamado->save();
 
-        if (!$chamado) {
-            return response()->json(['status' => false, 'message' => 'Not Found', 'data' => null], 404);
-        }
-
-        if ($chamado->gerador_id !== $user->id && !$user->isAdmin()) {
-            return response()->json(['status' => false, 'message' => 'Forbidden', 'data' => null], 403);
-        }
-
-        if ($chamado->status !== Chamado::STATUS_FINALIZADO) {
-            return response()->json(['status' => false, 'message' => 'Chamado ainda não finalizado', 'data' => null], 409);
-        }
-
-        if (!$chamado->catador_id) {
-            return response()->json(['status' => false, 'message' => 'Chamado sem catador', 'data' => null], 422);
-        }
-
-        $avaliacao = Avaliacao::updateOrCreate(
-            [
-                'chamado_id' => $chamado->id,
-                'gerador_id' => $user->id,
-            ],
-            [
-                'catador_id' => $chamado->catador_id,
-                'nota' => $request->input('nota'),
-                'comentario' => $request->input('comentario'),
-            ]
-        );
+        Historico::create([
+            'chamado_id' => $chamado->id,
+            'user_id' => $user->id,
+            'tipo_evento' => 'cancelado',
+            'status_anterior' => $statusAnterior,
+            'status_novo' => 'cancelado',
+            'descricao' => 'Chamado cancelado pelo gerador',
+            'data_evento' => now()
+        ]);
 
         return response()->json([
             'status' => true,
-            'message' => 'Avaliação registrada',
-            'data' => [
-                'id' => $avaliacao->id,
-                'chamado_id' => $avaliacao->chamado_id,
-                'gerador_id' => $avaliacao->gerador_id,
-                'catador_id' => $avaliacao->catador_id,
-                'nota' => $avaliacao->nota,
-                'comentario' => $avaliacao->comentario,
-            ],
+            'message' => 'Chamado cancelado com sucesso',
+            'data' => $chamado
+        ]);
+    }
+
+    public function aceitar(int $id): JsonResponse
+    {
+        $chamado = Chamado::findOrFail($id);
+        $user = Auth::user();
+
+        if ($user->role !== 'catador') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Apenas catadores podem aceitar chamados'
+            ], 403);
+        }
+
+        if ($chamado->status !== 'disponivel') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Este chamado não está mais disponível'
+            ], 409);
+        }
+
+        $statusAnterior = $chamado->status;
+        $chamado->catador_id = $user->id;
+        $chamado->status = 'aceito';
+        $chamado->save();
+
+        Historico::create([
+            'chamado_id' => $chamado->id,
+            'user_id' => $user->id,
+            'tipo_evento' => 'aceito',
+            'status_anterior' => $statusAnterior,
+            'status_novo' => 'aceito',
+            'descricao' => 'Chamado aceito pelo catador',
+            'data_evento' => now()
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Chamado aceito com sucesso',
+            'data' => $chamado->load(['gerador', 'catador', 'avaliacao'])
+        ]);
+    }
+
+    public function recusar(int $id): JsonResponse
+    {
+        $chamado = Chamado::findOrFail($id);
+        $user = Auth::user();
+
+        if ($user->role !== 'catador') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Apenas catadores podem recusar chamados'
+            ], 403);
+        }
+
+        $statusAnterior = $chamado->status;
+        $chamado->status = 'recusado';
+        $chamado->save();
+
+        Historico::create([
+            'chamado_id' => $chamado->id,
+            'user_id' => $user->id,
+            'tipo_evento' => 'recusado',
+            'status_anterior' => $statusAnterior,
+            'status_novo' => 'recusado',
+            'descricao' => 'Chamado recusado pelo catador',
+            'data_evento' => now()
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Chamado recusado com sucesso',
+            'data' => $chamado
+        ]);
+    }
+
+    public function avaliar(Request $request, int $id): JsonResponse
+    {
+        $chamado = Chamado::findOrFail($id);
+        $user = Auth::user();
+
+        if ($user->role !== 'gerador' || $chamado->gerador_id !== $user->id) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Apenas o gerador que criou o chamado pode avaliar'
+            ], 403);
+        }
+
+        if ($chamado->status !== 'finalizado') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Apenas chamados finalizados podem ser avaliados'
+            ], 409);
+        }
+
+        $avaliacaoExistente = Avaliacao::where('chamado_id', $chamado->id)->first();
+        if ($avaliacaoExistente) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Este chamado já foi avaliado'
+            ], 409);
+        }
+
+        $request->validate([
+            'nota' => 'required|integer|min:1|max:5',
+            'comentario' => 'nullable|string'
+        ]);
+
+        $avaliacao = Avaliacao::create([
+            'chamado_id' => $chamado->id,
+            'gerador_id' => $user->id,
+            'catador_id' => $chamado->catador_id,
+            'nota' => $request->nota,
+            'comentario' => $request->comentario
+        ]);
+
+        Historico::create([
+            'chamado_id' => $chamado->id,
+            'user_id' => $user->id,
+            'tipo_evento' => 'avaliado',
+            'descricao' => 'Chamado avaliado pelo gerador',
+            'data_evento' => now()
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Avaliação registrada com sucesso',
+            'data' => $avaliacao
         ], 201);
-    }
-
-    private function transformChamado(Chamado $chamado, User $user): array
-    {
-        $chamado->loadMissing(['gerador', 'catador', 'avaliacoes']);
-
-        $catador = $chamado->catador;
-        $avaliacaoMedia = null;
-        $totalAvaliacoes = 0;
-
-        if ($catador) {
-            $avaliacaoMedia = (float) ($catador->avaliacoesRecebidas()->avg('nota') ?? 0);
-            $totalAvaliacoes = $catador->avaliacoesRecebidas()->count();
-        }
-
-        return [
-            'id' => $chamado->id,
-            'titulo' => $chamado->titulo,
-            'nome' => $chamado->titulo,
-            'descricao' => $chamado->descricao,
-            'material' => $chamado->material,
-            'peso' => $chamado->peso,
-            'endereco' => $chamado->endereco,
-            'local' => $chamado->endereco,
-            'foto' => $chamado->foto,
-            'avatar' => $chamado->foto,
-            'status' => $chamado->status,
-            'data' => optional($chamado->data_coleta ?? $chamado->created_at)?->toIso8601String(),
-            'coleta' => optional($chamado->data_coleta ?? $chamado->created_at)?->toIso8601String(),
-            'gerador' => $chamado->gerador ? [
-                'id' => $chamado->gerador->id,
-                'nome' => $chamado->gerador->nome,
-                'email' => $chamado->gerador->email,
-            ] : null,
-            'catador' => $catador ? [
-                'id' => $catador->id,
-                'nome' => $catador->nome,
-                'email' => $catador->email,
-            ] : null,
-            'avaliacao' => $avaliacaoMedia,
-            'total_avaliacoes' => $totalAvaliacoes,
-            'distancia' => null,
-            'pode_avaliar' => $chamado->status === Chamado::STATUS_FINALIZADO && $user->id === $chamado->gerador_id,
-        ];
     }
 }
