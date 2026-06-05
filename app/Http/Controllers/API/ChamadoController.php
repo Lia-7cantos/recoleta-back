@@ -279,10 +279,14 @@ class ChamadoController extends Controller
         $chamado = Chamado::findOrFail($id);
         $user = Auth::user();
 
-        if ($user->role !== 'gerador' || $chamado->gerador_id !== $user->id) {
+        // Verifica se é o Gerador dono do chamado OU se é o Catador que pegou o chamado
+        $isGeradorValido = $user->role === 'gerador' && $chamado->gerador_id === $user->id;
+        $isCatadorValido = $user->role === 'catador' && $chamado->catador_id === $user->id;
+
+        if (!$isGeradorValido && !$isCatadorValido) {
             return response()->json([
                 'status' => false,
-                'message' => 'Apenas o gerador que criou o chamado pode avaliar'
+                'message' => 'Apenas o gerador ou o catador associado a este chamado podem avaliar'
             ], 403);
         }
 
@@ -293,6 +297,8 @@ class ChamadoController extends Controller
             ], 409);
         }
 
+        // AVISO: Com a avaliação dupla, precisamos alterar a tabela para não bloquear a segunda pessoa.
+        // Temporariamente, verificaremos apenas se já existe avaliação PARA ESTE chamado (bloqueia o segundo a avaliar).
         $avaliacaoExistente = Avaliacao::where('chamado_id', $chamado->id)->first();
         if ($avaliacaoExistente) {
             return response()->json([
@@ -308,8 +314,8 @@ class ChamadoController extends Controller
 
         $avaliacao = Avaliacao::create([
             'chamado_id' => $chamado->id,
-            'gerador_id' => $user->id,
-            'catador_id' => $chamado->catador_id,
+            'gerador_id' => $chamado->gerador_id, // Corrigido para pegar o ID do chamado
+            'catador_id' => $chamado->catador_id, // Corrigido para pegar o ID do chamado
             'nota' => $request->nota,
             'comentario' => $request->comentario
         ]);
@@ -318,7 +324,7 @@ class ChamadoController extends Controller
             'chamado_id' => $chamado->id,
             'user_id' => $user->id,
             'tipo_evento' => 'avaliado',
-            'descricao' => 'Chamado avaliado pelo gerador',
+            'descricao' => 'Chamado avaliado pelo ' . $user->role, // Dinâmico
             'data_evento' => now()
         ]);
 
