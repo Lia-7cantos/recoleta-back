@@ -3,104 +3,168 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
-use App\Http\Requests\UserStoreRequest;
-use App\Http\Requests\UserUpdateRequest;
 use Illuminate\Http\Request;
-use App\Models\User;
-use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class UserController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
-        $users = User::paginate(20);
-        return response()->json([
-            'status' => true,
-            'message' => 'Lista de usuários',
-            'data' => $users
-        ], 200);
+        if ($request->user()->role !== 'admin') {
+            return response()->json(['status' => false, 'message' => 'Acesso negado.'], 403);
+        }
+
+        try {
+            $users = DB::table('users')
+                ->where('role', '!=', 'admin')
+                ->select(
+                    'id',
+                    'nome',
+                    'email',
+                    'role as tipo',
+                    DB::raw("DATE_FORMAT(created_at, '%d/%m/%Y') as cadastro"),
+                    DB::raw("CASE WHEN active = 1 THEN 'ativo' ELSE 'banido' END as status")
+                )
+                ->get();
+
+            $formattedUsers = $users->map(function ($user) {
+                if ($user->tipo === 'catador') {
+                    $user->tipo = 'coletor';
+                }
+
+                $user->feedbacksCount = DB::table('avaliacoes')
+                    ->where('avaliado_id', $user->id)
+                    ->count();
+
+                $user->chamadosCount = DB::table('chamados')
+                    ->where('usuario_id', $user->id)
+                    ->count();
+
+                return $user;
+            });
+
+            return response()->json([
+                'status' => true,
+                'data' => $formattedUsers
+            ], 200);
+
+        } catch (\Exception $e) {
+            return response()->json(['status' => false, 'error' => $e->getMessage()], 500);
+        }
     }
 
-    public function store(UserStoreRequest $request)
+    public function show(Request $request, $id)
     {
-        $data = $request->only(['nome','email','documento','endereco','telefone','password','role']);
-        $user = User::create($data);
+        if ($request->user()->role !== 'admin') {
+            return response()->json(['status' => false, 'message' => 'Acesso negado.'], 403);
+        }
 
-        return response()->json([
-            'status' => true,
-            'message' => 'Usuário criado',
-            'data' => $user
-        ], 201);
+        try {
+            $user = DB::table('users')->where('id', $id)->first();
+
+            if (!$user) {
+                return response()->json(['status' => false, 'message' => 'Usuário não encontrado.'], 404);
+            }
+
+            $feedbacksCount = DB::table('avaliacoes')->where('avaliado_id', $id)->count();
+            $chamadosCount = DB::table('chamados')->where('usuario_id', $id)->count();
+
+            $feedbacks = DB::table('avaliacoes')
+                ->join('users', 'avaliacoes.avaliador_id', '=', 'users.id')
+                ->where('avaliacoes.avaliado_id', $id)
+                ->select(
+                    'avaliacoes.nota',
+                    'avaliacoes.comentario',
+                    DB::raw("DATE_FORMAT(avaliacoes.created_at, '%d/%m/%Y') as data"),
+                    'users.nome as quem'
+                )
+                ->orderBy('avaliacoes.id', 'desc')
+                ->take(3)
+                ->get();
+
+            $chamados = DB::table('chamados')
+                ->where('usuario_id', $id)
+                ->select(
+                    'status',
+                    DB::raw("DATE_FORMAT(created_at, '%d/%m/%Y') as data"),
+                    'titulo as assunto',
+                    'descricao'
+                )
+                ->orderBy('id', 'desc')
+                ->take(3)
+                ->get();
+
+            return response()->json([
+                'status' => true,
+                'data' => [
+                    'id' => $user->id,
+                    'nome' => $user->nome,
+                    'email' => $user->email,
+                    'tipo' => $user->role === 'catador' ? 'coletor' : $user->role,
+                    'cadastro' => date('d/m/Y', strtotime($user->created_at)),
+                    'status' => $user->active ? 'ativo' : 'banido',
+                    'telefone' => $user->telefone ?? 'Não informado',
+                    'endereco' => $user->endereco ?? 'Não informado',
+                    'feedbacksCount' => $feedbacksCount,
+                    'chamadosCount' => $chamadosCount,
+                    'feedbacks' => $feedbacks,
+                    'chamados' => $chamados
+                ]
+            ], 200);
+
+        } catch (\Exception $e) {
+            return response()->json(['status' => false, 'error' => $e->getMessage()], 500);
+        }
     }
 
-    public function show(int|string $id)
+    public function update(Request $request, $id)
     {
-        $user = User::find($id);
-        if (!$user) {
-            return response()->json(['status'=>false,'message'=>'Not Found','data'=>null],404);
+        if ($request->user()->role !== 'admin') {
+            return response()->json(['status' => false, 'message' => 'Acesso negado.'], 403);
         }
 
-        $auth = Auth::user();
-        if (!$auth instanceof User) {
-            return response()->json(['status'=>false,'message'=>'Unauthorized','data'=>null],401);
-        }
+        try {
+            $user = DB::table('users')->where('id', $id)->first();
 
-        if ($auth->role !== 'admin' && $auth->id !== $user->id) {
-            return response()->json(['status'=>false,'message'=>'Forbidden','data'=>null],403);
-        }
+            if (!$user) {
+                return response()->json(['status' => false, 'message' => 'Usuário não encontrado.'], 404);
+            }
 
-        return response()->json(['status'=>true,'message'=>'Usuário encontrado','data'=>$user],200);
+            $novoStatus = $user->active ? 0 : 1;
+
+            DB::table('users')->where('id', $id)->update(['active' => $novoStatus]);
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Status do usuário atualizado com sucesso.',
+                'active' => $novoStatus
+            ], 200);
+
+        } catch (\Exception $e) {
+            return response()->json(['status' => false, 'error' => $e->getMessage()], 500);
+        }
     }
 
-    public function update(UserUpdateRequest $request, int|string $id)
+    public function destroy(Request $request, $id)
     {
-        $user = User::find($id);
-        if (!$user) {
-            return response()->json(['status'=>false,'message'=>'Not Found','data'=>null],404);
+        if ($request->user()->role !== 'admin') {
+            return response()->json(['status' => false, 'message' => 'Acesso negado.'], 403);
         }
 
-        $auth = Auth::user();
-        if (!$auth instanceof User) {
-            return response()->json(['status'=>false,'message'=>'Unauthorized','data'=>null],401);
+        try {
+            $deleted = DB::table('users')->where('id', $id)->delete();
+
+            if (!$deleted) {
+                return response()->json(['status' => false, 'message' => 'Usuário não encontrado.'], 404);
+            }
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Usuário removido permanentemente do sistema.'
+            ], 200);
+
+        } catch (\Exception $e) {
+            return response()->json(['status' => false, 'error' => $e->getMessage()], 500);
         }
-
-        if ($auth->role !== 'admin' && $auth->id !== $user->id) {
-            return response()->json(['status'=>false,'message'=>'Forbidden','data'=>null],403);
-        }
-
-        $data = $request->only(['nome','email','documento','endereco','telefone','password','role']);
-
-        if ($auth->role !== 'admin' && array_key_exists('role', $data)) {
-            unset($data['role']);
-        }
-
-        if (array_key_exists('password', $data) && is_null($data['password'])) {
-            unset($data['password']);
-        }
-
-        $user->fill($data);
-        $user->save();
-
-        return response()->json(['status'=>true,'message'=>'Usuário atualizado','data'=>$user],200);
-    }
-
-    public function destroy(int|string $id)
-    {
-        $user = User::find($id);
-        if (!$user) {
-            return response()->json(['status'=>false,'message'=>'Not Found','data'=>null],404);
-        }
-
-        $auth = Auth::user();
-        if (!$auth instanceof User) {
-            return response()->json(['status'=>false,'message'=>'Unauthorized','data'=>null],401);
-        }
-
-        if ($auth->role !== 'admin') {
-            return response()->json(['status'=>false,'message'=>'Forbidden','data'=>null],403);
-        }
-
-        $user->delete();
-        return response()->json(['status'=>true,'message'=>'Usuário removido','data'=>null],204);
     }
 }

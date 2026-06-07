@@ -37,4 +37,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/historico', [HistoricoController::class, 'index']);
 
     Route::get('/reports/users-summary', [ReportController::class, 'usersSummary']);
+
+    Route::get('/reports/dashboard-summary', [ReportController::class, 'dashboardSummary']);
+
+    Route::get('/admin/feedbacks', [\App\Http\Controllers\API\FeedbackController::class, 'index']);
+    Route::delete('/admin/feedbacks/{id}', [\App\Http\Controllers\API\FeedbackController::class, 'destroy']);
 });
