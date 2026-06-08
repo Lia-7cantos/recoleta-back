@@ -6,7 +6,7 @@ use App\Models\Concerns\TracksChamadoHistorico;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Chamado extends Model
 {
@@ -70,9 +70,9 @@ class Chamado extends Model
         return $this->hasMany(Historico::class);
     }
 
-    public function avaliacoes(): HasMany
+    public function avaliacao(): HasOne
     {
-        return $this->hasMany(Avaliacao::class);
+    return $this->hasOne(Avaliacao::class);
     }
 
     public function podeSerAceito(): bool
