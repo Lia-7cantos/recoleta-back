@@ -5,8 +5,8 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\Request;
-use App\Http\Requests\UserUpdateRequest;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Storage;
 
 class ProfileController extends Controller
 {
@@ -19,7 +19,7 @@ class ProfileController extends Controller
         ], 200);
     }
 
-    public function update(UserUpdateRequest $request)
+    public function update(Request $request)
     {
         $user = Auth::user();
         if (!$user instanceof User) {
@@ -30,14 +30,35 @@ class ProfileController extends Controller
             ], 401);
         }
 
-        $data = $request->only(['nome','email','documento','endereco','telefone','password','role']);
+        // Dados que podem ser atualizados
+        $data = $request->only(['nome', 'email', 'endereco', 'telefone']);
 
-        if ($user->role !== 'admin' && array_key_exists('role', $data)) {
-            unset($data['role']);
+        // Se uma nova senha foi enviada
+        if ($request->filled('password')) {
+            $data['password'] = bcrypt($request->password);
         }
 
-        if (array_key_exists('password', $data) && is_null($data['password'])) {
-            unset($data['password']);
+        // Upload da foto
+        if ($request->hasFile('foto')) {
+            $foto = $request->file('foto');
+
+            // Validação simples
+            if (!$foto->isValid()) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Arquivo inválido',
+                ], 422);
+            }
+
+            // Gera nome único e salva
+            $nomeArquivo = time() . '_' . uniqid() . '.' . $foto->getClientOriginalExtension();
+            $caminho = $foto->storeAs('fotos_perfil', $nomeArquivo, 'public');
+            $data['foto'] = '/storage/' . $caminho;
+
+            // Remove foto antiga se existir
+            if ($user->foto && Storage::disk('public')->exists(str_replace('/storage/', '', $user->foto))) {
+                Storage::disk('public')->delete(str_replace('/storage/', '', $user->foto));
+            }
         }
 
         $user->fill($data);
@@ -45,7 +66,7 @@ class ProfileController extends Controller
 
         return response()->json([
             'status' => true,
-            'message' => 'Perfil atualizado',
+            'message' => 'Perfil atualizado com sucesso',
             'data' => $user
         ], 200);
     }
